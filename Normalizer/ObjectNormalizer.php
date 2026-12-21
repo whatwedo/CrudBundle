@@ -25,30 +25,37 @@
  * POSSIBILITY OF SUCH DAMAGE.
  */
 
+
 namespace whatwedo\CrudBundle\Normalizer;
 
-use Symfony\Component\Serializer\Normalizer\ObjectNormalizer as BaseObjectNormalizer;
+use Symfony\Component\PropertyAccess\PropertyAccess;
+use Symfony\Component\PropertyAccess\PropertyAccessorInterface;
+use Symfony\Component\Serializer\Normalizer\NormalizerAwareInterface;
+use Symfony\Component\Serializer\Normalizer\NormalizerAwareTrait;
+use Symfony\Component\Serializer\Normalizer\NormalizerInterface;
 use whatwedo\CrudBundle\Definition\DefinitionInterface;
 
-class ObjectNormalizer extends BaseObjectNormalizer
+/**
+ * Normalizes entities for the CSV export, using the export attributes and
+ * callbacks of the definition.
+ *
+ * Symfony's ObjectNormalizer is final since Symfony 7, so this class
+ * implements the normalizer interface itself instead of extending it.
+ */
+class ObjectNormalizer implements NormalizerInterface, NormalizerAwareInterface
 {
-    /**
-     * @var DefinitionInterface
-     */
-    private $definition;
+    use NormalizerAwareTrait;
 
-    /**
-     * @var array
-     */
-    private $customCallbacks = [];
+    private DefinitionInterface $definition;
 
-    /**
-     * WhatwedoObjectNormalizer constructor.
-     */
-    public function __construct(DefinitionInterface $definition)
+    private PropertyAccessorInterface $propertyAccessor;
+
+    private array $customCallbacks = [];
+
+    public function __construct(DefinitionInterface $definition, ?PropertyAccessorInterface $propertyAccessor = null)
     {
-        parent::__construct(null, null, null, null);
         $this->definition = $definition;
+        $this->propertyAccessor = $propertyAccessor ?? PropertyAccess::createPropertyAccessor();
     }
 
     /**
@@ -71,23 +78,42 @@ class ObjectNormalizer extends BaseObjectNormalizer
         return $this;
     }
 
-    /**
-     * @return array|bool
-     */
-    protected function getAllowedAttributes(string|object $classOrObject, array $context, bool $attributesAsString = false): array|bool
+    public function normalize(mixed $data, ?string $format = null, array $context = []): array
     {
-        return $this->definition->getExportAttributes();
+        $normalized = [];
+        foreach ($this->definition->getExportAttributes() as $attribute) {
+            $value = $this->getAttributeValue($data, $attribute);
+
+            if (null !== $value && !\is_scalar($value)) {
+                $value = $this->normalizer->normalize($value, $format, $context);
+            }
+
+            $normalized[$attribute] = $value;
+        }
+
+        return $normalized;
+    }
+
+    public function supportsNormalization(mixed $data, ?string $format = null, array $context = []): bool
+    {
+        return \is_object($data) && !$data instanceof \Traversable;
+    }
+
+    public function getSupportedTypes(?string $format): array
+    {
+        return ['object' => true];
     }
 
     /**
      * Gets the attribute value.
      */
-    protected function getAttributeValue(object $object, string $attribute, ?string $format = null, array $context = []): mixed
+    protected function getAttributeValue(object $object, string $attribute): mixed
     {
         $attrValue = $this->propertyAccessor->getValue($object, $attribute);
         if (isset($this->customCallbacks[$attribute])) {
-            $attrValue = call_user_func($this->customCallbacks[$attribute], $attrValue, $object);
+            $attrValue = \call_user_func($this->customCallbacks[$attribute], $attrValue, $object);
         }
+
         return $attrValue;
     }
 }
